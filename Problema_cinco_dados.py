@@ -11,10 +11,8 @@ CARPETA = os.path.dirname(os.path.abspath(__file__))
 RESULTADOS = os.path.join(CARPETA, "resultados")
 os.makedirs(RESULTADOS, exist_ok=True)
 
-# Los cuatro videos mantienen la camara y la escala aproximada de los dados.
 AREA_MIN_DADO = 2200  # Area minima observada de la region roja de un dado.
 AREA_MAX_DADO = 6000  # Area maxima observada; evita regiones grandes de la mano.
-# Rangos medidos sobre las cajas de los dados presentes en los cuatro videos.
 ANCHO_MIN_DADO = 48  # Limite inferior del ancho de un dado en pixeles.
 ANCHO_MAX_DADO = 100  # Limite superior del ancho por perspectiva y orientacion.
 ALTO_MIN_DADO = 48  # Limite inferior del alto en pixeles.
@@ -25,8 +23,7 @@ FRAMES_CONSECUTIVOS = 5  # Confirma reposo durante 5 comparaciones (1/6 s a 30 F
 DISTANCIA_MAXIMA = 7  # Pixeles de desplazamiento maximo del centro entre frames.
 DIFERENCIA_MAXIMA = 15  # Diferencia media en gris admitida en cada dado (0..255).
 
-# Se unen interrupciones de hasta 2 frames (0,067 s a 30 FPS):
-# este margen cubre fluctuaciones breves de iluminacion/contornos.
+# Hasta dos frames de tolerancia por variaciones breves de iluminacion.
 HUECO_MAXIMO = 2
 FACTOR_UNION_TRAMOS = 2  # Entre tramos se permiten 14 px (2 x 7 px)
 # respecto de la posicion de referencia para absorber pequenas oscilaciones.
@@ -36,10 +33,8 @@ FACTOR_UNION_TRAMOS = 2  # Entre tramos se permiten 14 px (2 x 7 px)
 VERDE_MIN = (34, 50, 35)
 VERDE_MAX = (100, 255, 255)
 
-# El rojo se separa en dos intervalos porque H es circular en HSV.
-# S>=150 cae en el valle del histograma: la piel queda por debajo
-# (S ~ 30-120) y los dados por encima (S ~ 180-230).
-# V>=50 evita sombras oscuras.
+# H es circular en HSV; S>=150 separa piel (30-120) y dados (180-230).
+# V>=50 descarta zonas oscuras.
 ROJO_1_MIN, ROJO_1_MAX = (0, 150, 50), (12, 255, 255)
 ROJO_2_MIN, ROJO_2_MAX = (170, 150, 50), (179, 255, 255)
 
@@ -48,13 +43,11 @@ ROJO_2_MIN, ROJO_2_MAX = (170, 150, 50), (179, 255, 255)
 SATURACION_MAX_PUNTO = 100
 VALOR_MIN_PUNTO = 170
 
-# El punto blanco visible ocupa normalmente entre 1% y 2% del
-# bounding box del dado. Se admite 0,8%-4% por cambios de escala/sombra.
+# Cada punto ocupa ~1-2% de la caja; se tolera 0,8-4% por perspectiva y luz.
 AREA_PUNTO_MIN_REL = 0.008
 AREA_PUNTO_MAX_REL = 0.04
 
-# Factor de forma 4*pi*A/P^2; un circulo ideal vale 1.
-# Se admite 0,55 por discretizacion y perspectiva de las caras inclinadas.
+# Factor de forma circular: 4*pi*A/P^2; minimo 0,55 por perspectiva.
 FACTOR_FORMA_MIN = 0.55
 PROPORCION_MIN_PUNTO = 0.55  # Tolera elipses por perspectiva y pixelado.
 PROPORCION_MAX_PUNTO = 1.6  # Descarta regiones blancas alargadas.
@@ -62,21 +55,16 @@ TAM_EE_CLAUSURA = 5  # EE 5x5: une cortes pequenos en las regiones rojas.
 TAM_EE_EROSION = 3  # EE 3x3: separa el interior del borde del dado.
 FRAME_MANO = 90  # En tirada 1 se ve la mano entrando al paño.
 
-# Visualizaciones no bloqueantes hasta el grafico final.
-# Poner False si se desea generar unicamente los archivos sin ventanas.
 MOSTRAR_FIGURAS = True
 
 
 # ---------------------------------------------------------------------
 # 2. Segmentar los dados por color (HSV) y filtrar por geometria
 # ---------------------------------------------------------------------
-# La region del paño delimita la zona de juego y excluye la madera.
-# Como la camara permanece fija, se calcula una sola vez por video.
 def obtener_mascara_pano(frame):
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     verde = cv2.inRange(hsv, VERDE_MIN, VERDE_MAX)
 
-    # Conservamos la mayor componente conectada (paño verde).
     cantidad, etiquetas, datos, _ = cv2.connectedComponentsWithStats(
         verde, connectivity=8
     )
@@ -87,8 +75,7 @@ def obtener_mascara_pano(frame):
     mayor = 1 + np.argmax(datos[1:, cv2.CC_STAT_AREA])
     mascara[etiquetas == mayor] = 255
 
-    # Rellenamos agujeros (incluidos los dejados por los dados) mediante
-    # el contorno externo, tecnica de segmentacion/morfologia de clase.
+    # Rellenar los huecos del paño mediante su contorno externo.
     contornos, _ = cv2.findContours(mascara, cv2.RETR_EXTERNAL,
                                     cv2.CHAIN_APPROX_SIMPLE)
     mascara_rellena = np.zeros(mascara.shape, dtype=np.uint8)
@@ -97,8 +84,6 @@ def obtener_mascara_pano(frame):
 
 
 def detectar_dados(frame, mascara_pano=None):
-    # Se procesa el frame completo, de modo que la mascara conserve
-    # las dimensiones del video y pueda compararse con las figuras.
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     mascara_1 = cv2.inRange(hsv, ROJO_1_MIN, ROJO_1_MAX)
     mascara_2 = cv2.inRange(hsv, ROJO_2_MIN, ROJO_2_MAX)
@@ -107,14 +92,11 @@ def detectar_dados(frame, mascara_pano=None):
     if mascara_pano is not None:
         mascara_rojo = cv2.bitwise_and(mascara_rojo, mascara_pano)
 
-    # Clausura con EE 5x5 para unir cortes pequenos del borde rojo.
-    # No rellena los puntos blancos (~10-13 px de diametro); tampoco
-    # es necesario porque cada dado se delimita por su bounding box.
+    # Clausura 5x5: une cortes del borde rojo sin rellenar los puntos blancos.
     ee = cv2.getStructuringElement(cv2.MORPH_RECT,
                                   (TAM_EE_CLAUSURA, TAM_EE_CLAUSURA))
     mascara_rojo = cv2.morphologyEx(mascara_rojo, cv2.MORPH_CLOSE, ee)
 
-    # Cada componente conectada es una candidata a dado.
     cantidad, etiquetas, datos, centros = cv2.connectedComponentsWithStats(
         mascara_rojo, connectivity=8
     )
@@ -122,16 +104,13 @@ def detectar_dados(frame, mascara_pano=None):
     dados = []
     for i in range(1, cantidad):
         x, y, w, h, area = datos[i]
-        # El area, las dimensiones y la proporcion filtran regiones
-        # rojas que no corresponden a un dado.
         if (AREA_MIN_DADO <= area <= AREA_MAX_DADO
                 and ANCHO_MIN_DADO <= w <= ANCHO_MAX_DADO
                 and ALTO_MIN_DADO <= h <= ALTO_MAX_DADO
                 and PROPORCION_MIN_DADO <= w / h <= PROPORCION_MAX_DADO):
             dados.append((int(x), int(y), int(w), int(h)))
 
-    # Se asignan IDs inicialmente de arriba hacia abajo; despues se
-    # conservan por proximidad de centroides dentro de cada reposo.
+    # IDs por altura al inicio; luego se mantienen por cercania de centroides.
     dados.sort(key=lambda d: (d[1] + d[3] / 2, d[0]))
     return dados, mascara_rojo
 
@@ -144,12 +123,10 @@ def contar_puntos(frame, dado, devolver_aceptados=False):
     recorte = frame[y:y+h, x:x+w]
     hsv = cv2.cvtColor(recorte, cv2.COLOR_BGR2HSV)
 
-    # El blanco de los puntos presenta valor alto y saturacion baja.
     mascara = cv2.inRange(hsv, (0, 0, VALOR_MIN_PUNTO),
                           (179, SATURACION_MAX_PUNTO, 255))
 
-    # La capsula convexa erosionada delimita el interior del dado.
-    # Esto excluye el fondo y conserva los puntos cercanos a las esquinas.
+    # La capsula convexa erosionada restringe los blancos al interior del dado.
     rojo_1 = cv2.inRange(hsv, ROJO_1_MIN, ROJO_1_MAX)
     rojo_2 = cv2.inRange(hsv, ROJO_2_MIN, ROJO_2_MAX)
     rojo = cv2.bitwise_or(rojo_1, rojo_2)
@@ -160,7 +137,6 @@ def contar_puntos(frame, dado, devolver_aceptados=False):
         casco = cv2.convexHull(contorno)
         interior = np.zeros((h, w), dtype=np.uint8)
         cv2.drawContours(interior, [casco], -1, 255, -1)
-        # EE 3x3: descarta unicamente el contorno externo del dado.
         ee = cv2.getStructuringElement(cv2.MORPH_ELLIPSE,
                                       (TAM_EE_EROSION, TAM_EE_EROSION))
         interior = cv2.erode(interior, ee, iterations=1)
@@ -168,7 +144,6 @@ def contar_puntos(frame, dado, devolver_aceptados=False):
     else:
         mascara[:, :] = 0
 
-    # Area relativa, proporcion y factor de forma (descriptores U7).
     contornos, _ = cv2.findContours(mascara, cv2.RETR_EXTERNAL,
                                     cv2.CHAIN_APPROX_SIMPLE)
     puntos = []
@@ -185,7 +160,6 @@ def contar_puntos(frame, dado, devolver_aceptados=False):
                 and factor_forma >= FACTOR_FORMA_MIN
                 and PROPORCION_MIN_PUNTO <= pw / ph <= PROPORCION_MAX_PUNTO):
             puntos.append((px + pw / 2, py + ph / 2))
-            # La mascara de aceptados se usa solo para visualizar el conteo.
             cv2.drawContours(mascara_aceptados, [contorno], -1, 255, -1)
 
     if devolver_aceptados:
@@ -216,14 +190,11 @@ def estan_quietos(dados, valores, dados_anteriores, valores_anteriores,
             or gris_anterior is None):
         return False
 
-    # Cada cara valida tiene entre 1 y 6 puntos. Un valor fuera de ese
-    # rango indica giro, desenfoque u oclusion: no puede informarse
-    # con seguridad el resultado durante ese frame.
+    # Conteos fuera de 1-6 indican posible giro, desenfoque u oclusion.
     if any(valor < 1 or valor > 6 for valor in valores):
         return False
 
-    # El reposo depende del desplazamiento y del cambio de intensidad.
-    # Pequenas variaciones del conteo se estabilizan despues con la moda.
+    # Reposo: poco desplazamiento y cambio de intensidad; la moda estabiliza.
     if desplazamiento_maximo(dados, dados_anteriores) > DISTANCIA_MAXIMA:
         return False
 
@@ -240,7 +211,6 @@ def estan_quietos(dados, valores, dados_anteriores, valores_anteriores,
 # 5. Detectar intervalos de reposo (primera lectura del video)
 # ---------------------------------------------------------------------
 def buscar_reposo(entrada):
-    # Primera pasada: se registran dados, puntos y comparaciones.
     cap = cv2.VideoCapture(entrada)
     if not cap.isOpened():
         return [], [], None
@@ -273,9 +243,7 @@ def buscar_reposo(entrada):
         gris_anterior = gris
     cap.release()
 
-    # Minimo de FRAMES_CONSECUTIVOS comparaciones quietas.
-    # Como la primera comparacion corresponde al paso i-1 --> i,
-    # el tramo incluye i-1 para no perder el primer frame del reposo.
+    # Incluir el frame previo: cada comparacion representa el paso i-1 a i.
     intervalos = []
     inicio = None
     for i in range(len(registros) + 1):
@@ -287,9 +255,7 @@ def buscar_reposo(entrada):
                 intervalos.append((inicio - 1, i - 1))
             inicio = None
 
-    # Se unen solo huecos de 1 o 2 frames con cinco dados validos,
-    # y que permanezcan cerca de la configuracion estable anterior.
-    # Evitamos prolongar el reposo cuando entra una mano y retira dados.
+    # Unir huecos breves solo si los cinco dados siguen en posiciones validas.
     unidos = []
     for inicio, fin in intervalos:
         if unidos:
@@ -304,8 +270,6 @@ def buscar_reposo(entrada):
                             or any(v < 1 or v > 6 for v in reg["valores"])):
                         cerca = False
                         break
-                    # Se tolera FACTOR_UNION_TRAMOS veces la distancia
-                    # normal entre tramos, siempre respecto de la referencia.
                     if (desplazamiento_maximo(reg["dados"], referencia)
                             > FACTOR_UNION_TRAMOS * DISTANCIA_MAXIMA):
                         cerca = False
@@ -317,8 +281,6 @@ def buscar_reposo(entrada):
     return registros, unidos, mascara_pano
 
 
-# Se asignan los IDs por altura al iniciar el reposo y se conservan
-# mediante la cercania al centroide de referencia.
 def ordenar_por_id(dados, referencia):
     disponibles = list(dados)
     ordenados = []
@@ -334,13 +296,11 @@ def ordenar_por_id(dados, referencia):
     return ordenados
 
 
-# Moda de los valores de cada ID a lo largo de un intervalo.
 def valores_estables(registros, inicio, fin):
     referencia = registros[inicio]["dados"]
     if len(referencia) != 5:
         return None, None, {}
 
-    # Guardamos las cajas alineadas por ID y los conteos de cada frame.
     cajas_por_frame = {}
     valores_por_id = [[] for _ in range(5)]
     for j in range(inicio, fin + 1):
@@ -386,7 +346,6 @@ def dibujar_dados(frame, dados, valores):
 
 
 def guardar_etapas(numero, original, mascara_rojo, dados, resultado):
-    # Ambas mascaras tienen las mismas dimensiones que el frame.
     puntos_blancos = np.zeros(mascara_rojo.shape, dtype=np.uint8)
     for dado in dados:
         x, y, w, h = dado
@@ -429,7 +388,6 @@ def guardar_detalle_puntos(numero, original, dados):
             ejes[fila, i].axis("off")
 
     fig.suptitle(f"Tirada {numero} - conteo en el primer frame de reposo")
-    # Los nombres de las filas quedan fuera de los ejes de imagen.
     fig.tight_layout(rect=(0.10, 0, 1, 0.96))
     fig.text(0.015, 0.80, "Recorte en color", rotation=90, va="center")
     fig.text(0.015, 0.49, "Mascara de blancos", rotation=90, va="center")
@@ -442,9 +400,7 @@ def guardar_detalle_puntos(numero, original, dados):
 
 
 def guardar_histograma_s(entrada, mascara_pano):
-    # En la tirada 1, frame 90, se ve la mano entrando desde la izquierda.
-    # Se analiza la saturacion de los pixeles de tono rojo dentro
-    # del paño, para justificar el limite S=150.
+    # Histograma del frame 90: justifica el umbral de saturacion S=150.
     cap = cv2.VideoCapture(entrada)
     cap.set(cv2.CAP_PROP_POS_FRAMES, FRAME_MANO)
     ret, frame = cap.read()
@@ -458,8 +414,7 @@ def guardar_histograma_s(entrada, mascara_pano):
     sat = S[seleccion]
 
     fig, eje = plt.subplots(figsize=(9, 4))
-    # 50 barras equivalen a intervalos de ~5 niveles de S; permiten
-    # ver los grupos de baja y alta saturacion sin perder el detalle.
+    # 50 intervalos (~5 niveles de S por barra) separan ambos grupos.
     eje.hist(sat, bins=50, range=(0, 255), color="firebrick")
     eje.axvline(ROJO_1_MIN[1], color="black", linestyle="--",
                 label=f"Umbral de dado: S >= {ROJO_1_MIN[1]}")
@@ -475,15 +430,13 @@ def guardar_histograma_s(entrada, mascara_pano):
 
 
 def guardar_desplazamientos(desplazamientos):
-    # Grafico conjunto de los cuatro videos y limite horizontal.
     fig, ejes = plt.subplots(4, 1, figsize=(11, 9))
     for i, eje in enumerate(ejes, start=1):
         serie = np.array(desplazamientos[i])
         eje.plot(np.arange(len(serie)), serie, linewidth=1)
         eje.axhline(DISTANCIA_MAXIMA, color="red", linestyle="--",
                     label=f"Limite de distancia = {DISTANCIA_MAXIMA} px")
-        # El eje 0..30 px muestra en detalle los desplazamientos cercanos
-        # al umbral 7 px; las distancias mayores solo se recortan en el dibujo.
+        # Mostrar 0-30 px para distinguir desplazamientos cerca del umbral.
         eje.set_ylim(0, 30)
         eje.set(title=f"Tirada {i} - vista ampliada (0-30 px)",
                 ylabel="Desplazamiento max. (px)")
@@ -498,8 +451,7 @@ def guardar_desplazamientos(desplazamientos):
 
 
 def guardar_resultado_final(resumen_final, frames_ejemplo):
-    # Resumen visual de las cuatro tiradas, con el primer frame de reposo
-    # etiquetado de cada video. El recorte concentra la zona de los dados.
+    # Primer frame etiquetado de cada tirada, recortado a la zona de juego.
     fig, ejes = plt.subplots(1, 4, figsize=(16, 5))
 
     for numero, eje in enumerate(ejes, start=1):
@@ -554,7 +506,6 @@ def procesar_video(numero):
     if not registros:
         return None
 
-    # Se asigna a todos los frames de reposo el valor modal de cada dado.
     etiquetas_por_frame = {}
     resumen = None
     for inicio, fin in intervalos:
@@ -566,7 +517,6 @@ def procesar_video(numero):
         for i, (v, pct) in enumerate(zip(valores, porcentajes), start=1):
             print(f"  D{i}: {v} (coincidencia {pct:.1f}%)")
         print(f"  Suma: {sum(valores)}")
-        # Se conserva el primer intervalo valido para el resumen final.
         if resumen is None:
             resumen = {"inicio": inicio, "fin": fin,
                        "valores": valores, "suma": sum(valores)}
@@ -576,8 +526,6 @@ def procesar_video(numero):
     if not etiquetas_por_frame:
         print(f"\nTIRADA {numero}: no se detecto un intervalo de reposo")
 
-    # Segunda pasada: grabar como en el ejemplo de la catedra,
-    # con VideoCapture, VideoWriter, rectangle, putText y release.
     cap = cv2.VideoCapture(entrada)
     out = cv2.VideoWriter(salida, cv2.VideoWriter_fourcc(*"mp4v"),
                           fps, (ancho, alto))
@@ -640,7 +588,6 @@ if __name__ == "__main__":
             if numero == 1:
                 mascara_pano_1 = resultado["mascara_pano"]
 
-    # Resumen de los resultados obtenidos con las cuatro tiradas.
     print("\nRESUMEN FINAL")
     print("Tirada | Reposo (frames) | Reposo (s) | D1 D2 D3 D4 D5 | Suma | Etiquetas")
     for numero, dato in resumen_final:
@@ -650,8 +597,6 @@ if __name__ == "__main__":
               f"{inicio/fps:.2f}-{fin/fps:.2f} | {valores:<14} | "
               f"{dato['suma']:>4} | {dato['etiquetados']:>9}")
 
-    # Las figuras de etapas se guardan durante cada procesamiento.
-    # La figura conjunta de los resultados es la ultima y unica bloqueante.
     if mascara_pano_1 is not None:
         guardar_histograma_s(os.path.join(CARPETA, "tirada_1.mp4"), mascara_pano_1)
     if all(desplazamientos.get(i) for i in range(1, 5)):
