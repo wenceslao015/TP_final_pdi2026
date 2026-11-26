@@ -492,7 +492,40 @@ def guardar_desplazamientos(desplazamientos):
     fig.tight_layout()
     fig.savefig(os.path.join(RESULTADOS, "desplazamientos_cuatro_tiradas.png"), dpi=130)
     if MOSTRAR_FIGURAS:
-        plt.show()  # Ultima visualizacion bloqueante.
+        plt.show(block=False)
+    else:
+        plt.close(fig)
+
+
+def guardar_resultado_final(resumen_final, frames_ejemplo):
+    # Resumen visual de las cuatro tiradas, con el primer frame de reposo
+    # etiquetado de cada video. El recorte concentra la zona de los dados.
+    fig, ejes = plt.subplots(1, 4, figsize=(16, 5))
+
+    for numero, eje in enumerate(ejes, start=1):
+        frame = frames_ejemplo.get(numero)
+        dato = next((r for n, r in resumen_final if n == numero), None)
+
+        if frame is not None and dato is not None:
+            recorte = frame[150:1500, :]
+            eje.imshow(cv2.cvtColor(recorte, cv2.COLOR_BGR2RGB))
+
+            valores = " ".join(f"D{i}-{v}" for i, v in
+                               enumerate(dato["valores"], start=1))
+            eje.set_title(
+                f"Tirada {numero} - frames {dato['inicio']} a {dato['fin']}\n"
+                f"{valores} | Suma: {dato['suma']}", fontsize=9
+            )
+        else:
+            eje.text(0.5, 0.5, f"Tirada {numero}\nSin reposo detectado",
+                     ha="center", va="center")
+        eje.axis("off")
+
+    fig.suptitle("Resultado final: dados en reposo")
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    fig.savefig(os.path.join(RESULTADOS, "resultado_final.png"), dpi=120)
+    if MOSTRAR_FIGURAS:
+        plt.show()  # Ultima figura y unica visualizacion bloqueante.
     else:
         plt.close(fig)
 
@@ -555,6 +588,7 @@ def procesar_video(numero):
 
     numero_frame = 0
     ejemplo_guardado = False
+    frame_ejemplo = None
     while cap.isOpened():
         ret, frame = cap.read()
         if not ret:
@@ -571,6 +605,7 @@ def procesar_video(numero):
                     guardar_detalle_puntos(numero, original, dados)
                 cv2.imwrite(os.path.join(RESULTADOS,
                             f"ejemplo_tirada_{numero}.jpg"), frame)
+                frame_ejemplo = frame.copy()
                 ejemplo_guardado = True
         out.write(frame)
         numero_frame += 1
@@ -583,7 +618,8 @@ def procesar_video(numero):
         resumen["etiquetados"] = len(etiquetas_por_frame)
         resumen["fps"] = fps
     return {"distancias": [r["distancia"] for r in registros],
-            "resumen": resumen, "mascara_pano": mascara_pano}
+            "resumen": resumen, "mascara_pano": mascara_pano,
+            "frame_ejemplo": frame_ejemplo}
 
 
 # ---------------------------------------------------------------------
@@ -593,12 +629,14 @@ if __name__ == "__main__":
     desplazamientos = {}
     resumen_final = []
     mascara_pano_1 = None
+    frames_ejemplo = {}
     for numero in range(1, 5):
         resultado = procesar_video(numero)
         if resultado is not None:
             desplazamientos[numero] = resultado["distancias"]
             if resultado["resumen"] is not None:
                 resumen_final.append((numero, resultado["resumen"]))
+            frames_ejemplo[numero] = resultado["frame_ejemplo"]
             if numero == 1:
                 mascara_pano_1 = resultado["mascara_pano"]
 
@@ -612,10 +650,10 @@ if __name__ == "__main__":
               f"{inicio/fps:.2f}-{fin/fps:.2f} | {valores:<14} | "
               f"{dato['suma']:>4} | {dato['etiquetados']:>9}")
 
-    # Las figuras de etapas ya se guardaron durante cada procesamiento.
-    # Se muestra el histograma de la primera tirada y, al final,
-    # el grafico conjunto de desplazamientos (ultima ventana bloqueante).
+    # Las figuras de etapas se guardan durante cada procesamiento.
+    # La figura conjunta de los resultados es la ultima y unica bloqueante.
     if mascara_pano_1 is not None:
         guardar_histograma_s(os.path.join(CARPETA, "tirada_1.mp4"), mascara_pano_1)
     if all(desplazamientos.get(i) for i in range(1, 5)):
         guardar_desplazamientos(desplazamientos)
+    guardar_resultado_final(resumen_final, frames_ejemplo)
